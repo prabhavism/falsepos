@@ -11,7 +11,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from proofpath.javaindex import LAMBDA_PARAM, Call, FileIndex, MethodDecl, TypeDecl, _base_type, index_source
+from proofpath.languages import BY_NAME, adapter_for
+from proofpath.javaindex import LAMBDA_PARAM, Call, FileIndex, MethodDecl, TypeDecl, _base_type
 from proofpath.models import EntryPointKind
 from proofpath.repos import Snapshot
 
@@ -94,7 +95,13 @@ class CodeIndex:
 
 
 def build_index(snapshot: Snapshot) -> CodeIndex:
-    files = {f: index_source(f, snapshot.read(f)) for f in snapshot.files() if f.endswith(".java")}
+    from proofpath.languages import index_file
+
+    files = {}
+    for f in snapshot.files():  # every source file a language adapter claims
+        fi = index_file(f, snapshot.read(f)) if adapter_for(f) else None
+        if fi is not None:
+            files[f] = fi
     ix = CodeIndex(snapshot.snapshot_id, files)
     for path, fi in files.items():
         for t in fi.types:
@@ -155,13 +162,16 @@ def gap_summary(ix: CodeIndex) -> list[dict]:
 
 
 def _is_external(fi: FileIndex, type_name: str) -> bool:
-    if type_name in JAVA_LANG:
+    lang = BY_NAME.get(fi.language)
+    builtins = lang.builtin_types if lang else JAVA_LANG
+    prefixes = lang.external_prefixes if lang else FRAMEWORK_PREFIXES
+    if type_name in builtins:
         return True
     imp = fi.import_for(type_name)
     if imp:
-        return imp.startswith(FRAMEWORK_PREFIXES)
+        return imp.startswith(prefixes) or imp.split(".")[0] in prefixes
     # wildcard framework imports (import java.util.*;)
-    return any(i.endswith(".*") and i.startswith(FRAMEWORK_PREFIXES) for i in fi.imports)
+    return any(i.endswith(".*") and i.startswith(prefixes) for i in fi.imports)
 
 
 def _external_pkg(ix: CodeIndex, full: str) -> bool:
@@ -229,6 +239,9 @@ def _resolve(ix: CodeIndex, m: MethodDecl, call: Call) -> tuple[list[MethodDecl]
         return [], Gap("MISSING_CLASS", type_name, m.file, call.line,
                        f"{type_name} is used ({cls}.{call.name}) but is not in the snapshot",
                        external=_external_pkg(ix, type_name))
+    if type_name is None and fi.language != "java" and head in {i.split(".")[0] for i in fi.imports}:
+        if _is_external(fi, head) or head in BY_NAME[fi.language].external_prefixes:
+            return [], None  # call into an imported library module (e.g. sqlite3.connect)
     if type_name is None:
         return [], Gap("UNKNOWN_SYMBOL", q, m.file, call.line, f"cannot tell what {q!r} is in {m.qualified}")
     if "." in q:

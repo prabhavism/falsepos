@@ -84,3 +84,72 @@ def test_apps_list_for_the_context_picker(client):
     client.post("/api/demo")
     apps = {a["app_id"]: a for a in client.get("/api/apps").json()}
     assert apps["APP-T35-TIX"]["findings"] > 0 and "deployment_profile" in apps["APP-T35-LAB"]["missing"]
+
+
+def test_calibration_pairs_splits_by_finding_id_and_excludes_case_002(client):
+    service = api.SERVICE
+    service.load_demo()
+    service.start_analysis(["T35-FLT-001", "T35-FLT-002"], background=False)
+
+    result = client.get("/api/calibration").json()
+    assert result["fields"] == {
+        "join": "finding_id",
+        "confidence": "verdict.fp_confidence.total",
+        "predicted_label": "verdict.label",
+        "ground_truth_label": "labels_{split}.json: labels[].label",
+    }
+
+    train = result["splits"]["train"]
+    test = result["splits"]["test"]
+    # labels_train.json now holds the 12 organiser historical cases (teammate's change), which are not
+    # findings, so train has no predictions; the team findings are the test split.
+    assert train["records"] == [] and train["missing_predictions"][0] == {"finding_id": "HIST-001",
+                                                                          "reason": "finding_not_loaded"}
+    assert test["records"][0]["finding_id"] == "T35-FLT-002"
+    assert test["records"][0]["label"] == "LIKELY_FALSE_POSITIVE"
+    assert test["records"][0]["verdict"]["label"] == "LIKELY_FALSE_POSITIVE"
+    assert sum(b["count"] for b in test["buckets"]) == 1
+    assert test["missing_predictions"][0] == {"finding_id": "T35-FLT-005", "reason": "not_analysed"}
+
+    case_002 = next(item for item in result["unlabelled"] if item["finding_id"] == "CASE-002")
+    assert case_002["label"] is None
+    assert case_002["fp_confidence"] is None
+    from proofpath.datapaths import has_official_data  # CASE-002 is loaded (not analysed) when the zip is present
+    assert case_002["prediction_status"] == ("not_analysed" if has_official_data() else "finding_not_loaded")
+
+
+def test_reject_and_edit_actions_record_notes_and_refreshable_history(client):
+    service = api.SERVICE
+    service.load_demo()
+    service.start_analysis(["T35-FLT-001"], background=False)
+    endpoint = "/api/findings/T35-FLT-001/review"
+
+    rejected = client.post(endpoint, json={
+        "action": "REJECT", "reviewer": "Analyst One", "final_label": "LIKELY_VALID",
+        "notes": "The route evidence supports a real defect.",
+    })
+    assert rejected.status_code == 200
+    assert rejected.json()["review"]["action"] == "REJECT"
+
+    too_short = client.post(endpoint, json={
+        "action": "EDIT", "reviewer": "Analyst One", "final_label": "NEEDS_MANUAL_REVIEW",
+        "notes": "too short",
+    })
+    assert too_short.status_code == 422
+
+    edited = client.post(endpoint, json={
+        "action": "EDIT", "reviewer": "Analyst One", "final_label": "NEEDS_MANUAL_REVIEW",
+        "notes": "The missing deployment fact prevents a firm decision.",
+    })
+    assert edited.status_code == 200
+    history = client.get("/api/findings/T35-FLT-001/reviews").json()
+    assert [item["action"] for item in history] == ["REJECT", "EDIT"]
+    assert history[-1]["notes"] == "The missing deployment fact prevents a firm decision."
+    assert history[-1]["reviewer"] == "Analyst One" and history[-1]["timestamp"]
+
+    events = client.get("/api/audit", params={"finding_id": "T35-FLT-001"}).json()
+    reviews = [event for event in events if event["action"] == "REVIEW"]
+    assert [event["payload"]["action"] for event in reviews] == ["REJECT", "EDIT"]
+    assert reviews[-1]["actor"] == "Analyst One"
+    assert reviews[-1]["payload"]["notes"] == history[-1]["notes"]
+    assert client.get("/api/audit/verify").json()["ok"] is True

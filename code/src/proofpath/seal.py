@@ -1,7 +1,7 @@
 """Plan task 6.8: reproducibility seal (F29).
 
 A SHA-256 over everything that decides a verdict: engine version, the finding, every file of
-its snapshot, its inventory record, the rule catalogue, both score configs and the history map.
+its snapshot, its inventory record, the rule catalogue, both score configs, the history map and the engine config.
 Same inputs give the same seal; change any of them and the seal changes.
 """
 
@@ -31,6 +31,7 @@ def seal_parts(inv, catalogue, fp_cfg, ref_cfg) -> dict[str, str]:
         "fp_config": _h(fp_cfg.model_dump_json()),
         "ref_config": _h(ref_cfg.model_dump_json()),
         "history_map": _h((DATA_DIR / "history_map.yaml").read_bytes()),
+        "engine_config": _h((DATA_DIR / "engine_config.yaml").read_bytes()),
     }
 
 

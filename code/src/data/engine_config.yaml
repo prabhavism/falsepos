@@ -1,0 +1,50 @@
+# team-created synthetic (T35)
+# Engine settings that decide verdicts but are not rules, weights or thresholds.
+# Rules live in rule_catalogue.yaml, score weights and thresholds in fp_config.yaml / ref_config.yaml,
+# past-case readings in history_map.yaml. Every one of these files is part of the reproducibility seal.
+version: "1.0.0"
+
+# Which kinds of guard, found on a route, protect it against each weakness (CWE number as text).
+# Kinds: AUTHORIZATION, AUTHENTICATION, CONFIGURATION, ALLOWLIST, PARAMETERIZATION, VALIDATOR,
+#        CANONICALIZER, SANITIZER, ENCODER, MASKER.
+authorization_cwes: ["862", "285", "863", "639", "284"]
+relevant_guards:
+  "862": [AUTHORIZATION, CONFIGURATION]
+  "285": [AUTHORIZATION, CONFIGURATION]
+  "863": [AUTHORIZATION, CONFIGURATION]
+  "639": [AUTHORIZATION, CONFIGURATION]
+  "284": [AUTHORIZATION, CONFIGURATION]
+  "306": [AUTHENTICATION, AUTHORIZATION, CONFIGURATION]
+  "89": [ALLOWLIST, PARAMETERIZATION]        # a validator (length, emptiness) does not neutralise SQL
+  "22": [CANONICALIZER, ALLOWLIST]
+  "23": [CANONICALIZER, ALLOWLIST]
+  "73": [CANONICALIZER, ALLOWLIST]
+  "79": [SANITIZER]                          # encoding is per field: FP-SAN-004 decides
+  "80": [SANITIZER]
+  "601": [ALLOWLIST]
+  "918": [ALLOWLIST]
+  "434": [VALIDATOR]
+  "532": [MASKER]
+  "312": [MASKER]
+default_relevant_guards: [AUTHORIZATION, CONFIGURATION]
+
+# Weaknesses decided by rule evidence (config, manifest, literal, logged object), not by route guards.
+pathless_cwes: ["798", "259", "321", "1395", "1104", "937", "209", "215", "489", "200", "532", "312", "434"]
+
+# Disqualifiers that mark missing knowledge rather than evidence that the finding is real.
+uncertain_disqualifiers: [profile_unknown, property_unset, managed_elsewhere, transitive_possible, unresolved_callers,
+                          unknown_sanitizer, guard_implementation_missing, conditional_rule, public_library_api,
+                          concatenation_in_sql]
+
+# A contradiction that another rule's clean match explains (e.g. concatenating an allowlisted column).
+explained_by: {concatenation_in_sql: FP-SAN-001}
+
+# Credit for the best guard on a route that is not fully protected (full check = 1.0).
+guard_strength: {PRESENT: 1.0, INSUFFICIENT: 0.3, UNKNOWN: 0.2}
+
+# Highest rule support weight in the catalogue (rule support is scaled against it).
+max_rule_support: 35.0
+
+# Route search limits.
+max_path_depth: 12
+max_paths: 64

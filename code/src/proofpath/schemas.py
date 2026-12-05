@@ -70,6 +70,19 @@ def load_inventory(path: Path = DATA_DIR / "inventory.json") -> InventoryFile:
     return InventoryFile.model_validate(json.loads(path.read_text()))
 
 
+def merge_inventories(files: list[InventoryFile]) -> InventoryFile:
+    """Several inventory files as one. The same application in two files must be described identically."""
+    apps: dict[str, Any] = {}
+    for inv in files:
+        for a in inv.applications:
+            if a.app_id in apps and apps[a.app_id] != a:
+                raise ValueError(f"application {a.app_id!r} is described differently in two inventory files")
+            apps.setdefault(a.app_id, a)
+    provenance = "; ".join(dict.fromkeys(i.provenance for i in files)) or "merged"
+    return InventoryFile.model_validate({"_provenance": provenance,
+                                         "applications": [a.model_dump() for a in apps.values()]})
+
+
 # --------------------------------------------------------------------------- findings dump
 
 CANONICAL_FIELDS = (

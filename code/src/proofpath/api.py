@@ -49,6 +49,45 @@ def upload(req: UploadRequest):
         raise HTTPException(400, str(e))
 
 
+class CodeUploadRequest(BaseModel):
+    name: str  # the code folder name; findings match it through repository_name
+    content_base64: str  # the zip's bytes, base64 (no multipart dependency)
+    replace: bool = False
+
+
+@router.post("/code")
+def upload_code(req: CodeUploadRequest):
+    import base64
+    import binascii
+
+    from proofpath.code_upload import MAX_ZIP_BYTES
+
+    if len(req.content_base64) > MAX_ZIP_BYTES * 4 // 3 + 4:
+        raise HTTPException(413, f"Zip too large (limit {MAX_ZIP_BYTES // 1_000_000} MB).")
+    try:
+        data = base64.b64decode(req.content_base64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "content_base64 is not valid base64")
+    try:
+        return svc().upload_code(req.name, data, req.replace)
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
+    except (ValueError, UnsafePathError) as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/unmatched")
+def unmatched_findings():
+    """Loaded findings whose code folder or application is not loaded, with the closest name."""
+    return svc().unmatched()
+
+
+@router.get("/pending")
+def pending():
+    """Findings a re-scan would cover: never analysed, or analysed before their code changed."""
+    return svc().pending()
+
+
 @router.post("/reset")
 def reset():
     svc().reset()
@@ -196,3 +235,8 @@ def audit_verify():
 @router.get("/dashboard")
 def dashboard():
     return svc().dashboard()
+
+
+@router.get("/calibration")
+def calibration():
+    return svc().calibration()

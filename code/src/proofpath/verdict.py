@@ -168,7 +168,7 @@ class Analysis:
 
 def analyse(ws, finding, fp_cfg=None, ref_cfg=None) -> Analysis:
     """Run the whole deterministic pipeline for one finding."""
-    from proofpath.history import compare_history
+    from proofpath.history import compare_history, look_alikes
     from proofpath.models import Verdict
     from proofpath.rules import run_rules
     from proofpath.schemas import load_fp_config, load_ref_config
@@ -177,26 +177,73 @@ def analyse(ws, finding, fp_cfg=None, ref_cfg=None) -> Analysis:
 
     fp_cfg = fp_cfg or load_fp_config()
     ref_cfg = ref_cfg or load_ref_config()
-    inv = ws.investigate(finding)
-    rr = run_rules(inv, ws.catalogue)
-    hist = compare_history(inv.cwe, rr)
-    s = signals_from(inv, rr, hist, ws.catalogue)
-    fp, ref = fp_confidence(s, fp_cfg), ref_score(s, ref_cfg)
+    try:
+        inv = ws.investigate(finding)
+        rr = run_rules(inv, ws.catalogue)
+        hist = compare_history(inv.cwe, rr)
+        s = signals_from(inv, rr, hist, ws.catalogue)
+        fp, ref = fp_confidence(s, fp_cfg), ref_score(s, ref_cfg)
+    except Exception as e:  # never crash on one finding: it goes to a person, with the reason
+        return _failed_analysis(finding, e)
     d = classify(s, fp, ref, fp_cfg.thresholds)
+    uncovered = no_rule_for(ws.catalogue, inv.cwe)
+    if uncovered:
+        d = Decision(VerdictLabel.NEEDS_MANUAL_REVIEW, False, "no_rule")
     th = fp_cfg.thresholds
-    v = Verdict(finding_id=finding.finding_id, label=d.label, why=why_sentence(s, d, fp, ref),
-                what_would_change=flip_sentence(s, d, fp_cfg, ref_cfg, fp, ref), proof=proof_text(s, d),
+    v = Verdict(finding_id=finding.finding_id, label=d.label,
+                why=uncovered or why_sentence(s, d, fp, ref),
+                what_would_change=("Adding a catalogue rule for this weakness would let the engine judge it."
+                                   if uncovered else flip_sentence(s, d, fp_cfg, ref_cfg, fp, ref)),
+                proof=uncovered or proof_text(s, d),
                 fp_confidence=fp, reference=ref, guard_triggered=d.guard_triggered,
                 thresholds={"likely_false_positive.min_fp_confidence": th.likely_false_positive.min_fp_confidence,
                             "likely_false_positive.min_reference_score": th.likely_false_positive.min_reference_score,
                             "likely_valid.max_fp_confidence": th.likely_valid.max_fp_confidence,
                             "guard.high_fp_confidence": th.guard.high_fp_confidence,
                             "guard.low_reference_score": th.guard.low_reference_score},
-                paths=s.paths, rule_results=rr, missing_information=s.open_unknowns(),
+                paths=s.paths, rule_results=rr,
+                missing_information=([uncovered] if uncovered else []) + s.open_unknowns(),
                 assumptions=sorted({a for r in rr if r.matched or r.requirements_met for a in r.assumptions}),
                 devils_advocate=devils_advocate(s, d, fp, inv.enriched.context),
-                seal=seal(seal_parts(inv, ws.catalogue, fp_cfg, ref_cfg)))
+                seal=seal(seal_parts(inv, ws.catalogue, fp_cfg, ref_cfg)),
+                change_conditions=_no_rule_condition(uncovered) if uncovered else
+                change_conditions(s, d, fp_cfg, ref_cfg),
+                look_alikes=look_alikes(inv.cwe, rr))
     return Analysis(v, inv, s, hist, d)
+
+
+NO_RULE_NOTE = "no rule for this weakness"
+
+
+def no_rule_for(catalogue, cwe) -> Optional[str]:
+    """A note when no catalogue rule is written for this weakness (rules for every CWE do not count)."""
+    c = str(cwe or "").removeprefix("CWE-")
+    if any(c in r.applies_to_cwe for r in catalogue.rules):
+        return None
+    return (f"{NO_RULE_NOTE.capitalize()} (CWE-{c or 'unknown'}): the catalogue has no rule written for it, "
+            f"so the engine cannot judge it and a person must review it.")
+
+
+def _no_rule_condition(note: str) -> list:
+    from proofpath.models import ChangeCondition
+    return [ChangeCondition(kind="missing_rule", evidence=note, if_resolved="Adding a catalogue rule for this "
+                            "weakness would let the engine judge it; the verdict it would reach cannot be told now.")]
+
+
+def _failed_analysis(finding, err: Exception) -> "Analysis":
+    """The analysis could not run for this finding: recommend manual review and say why."""
+    from proofpath.models import ChangeCondition, ScoreBreakdown, Verdict
+
+    why = (f"The analysis could not run for this finding ({type(err).__name__}: {err}), so a person must review "
+           f"it.")
+    v = Verdict(finding_id=finding.finding_id, label=VerdictLabel.NEEDS_MANUAL_REVIEW, why=why,
+                what_would_change="Fixing the analysis error would let the engine judge this finding.", proof=why,
+                fp_confidence=ScoreBreakdown.build("fp_confidence", []),
+                reference=ScoreBreakdown.build("reference", []), missing_information=[why],
+                change_conditions=[ChangeCondition(kind="analysis_error", evidence=why, if_resolved=(
+                    "Fixing the analysis error would let the engine judge this finding; the verdict it would "
+                    "reach cannot be told now."))])
+    return Analysis(v, None, None, [], Decision(VerdictLabel.NEEDS_MANUAL_REVIEW, False, "analysis_error"))
 
 
 # ---------------------------------------------------------------------- 6.6 what would flip this
@@ -242,6 +289,75 @@ def _without(rules, keep):
     return [r.model_copy(update={"contradictions": [c for c in r.contradictions if keep(c)]}) for r in rules]
 
 
+def _drop_contradiction(s: Signals, f0: str, n0: int) -> list:
+    """The rules as they would be if the problem at (f0, n0) were fixed."""
+    rules = []
+    for r in _without(s.rules, lambda c: (c.location.file_path, c.location.start_line or 0) != (f0, n0)):
+        if len(r.contradictions) < len(next(x for x in s.rules if x.rule_id == r.rule_id).contradictions) \
+                and r.requirements_met:  # the removed problem was what blocked this rule
+            ev = Evidence(role=EvidenceRole.CONTEXT, stance=Stance.SUPPORTS_FP, location=CodeLocation(
+                file_path=f0, start_line=n0 or None), explanation="Hypothetical: the problem is fixed.")
+            r = r.model_copy(update={"matched": True, "strength": 1.0, "evidence": [*r.evidence, ev]})
+        rules.append(r)
+    return rules
+
+
+def change_conditions(s: Signals, d: Decision, fp_cfg, ref_cfg) -> list:
+    """Step 4: each missing or contradicting piece of evidence, and what settling it alone would do.
+
+    Reuses the what-if rescoring above (no new scoring): one item is settled at a time."""
+    from proofpath.models import ChangeCondition
+
+    out = []
+    fp, ref = _rescore(s, fp_cfg, ref_cfg)[1:3]
+
+    def effect(**changes):
+        _, fp2, ref2, d2 = _rescore(s, fp_cfg, ref_cfg, **changes)
+        return d2.label, fp2.total, ref2.total
+
+    def sentence(start: str, label_after: VerdictLabel, fp2: float, ref2: float) -> str:
+        tail = "would not change the verdict" if label_after is d.label else \
+            f"would make it {label_after.plain_label.lower()}"
+        return (f"{start} {tail} (FP confidence {fp.total:.0f} → {fp2:.0f}, "
+                f"evidence quality {ref.total:.0f} → {ref2:.0f}).")
+
+    for f0, n0, why in s.contradictions():
+        rids = sorted({r.rule_id for r in s.rules for c in s.live_contradictions(r)
+                       if (c.location.file_path, c.location.start_line or 0) == (f0, n0)})
+        rules = _drop_contradiction(s, f0, n0)
+        unguarded = [p for p in s.unguarded() if (p.steps[0].location.file_path,
+                                                  p.steps[0].location.start_line or 0) == (f0, n0)]
+        paths = [p.model_copy(update={"status": PathStatus.GUARDED,
+                                      "guards": [*p.guards, _hypothetical_guard(p.steps[-1])]})
+                 if p in unguarded else p for p in s.paths]
+        label, fp2, ref2 = effect(rules=rules, paths=paths)
+        out.append(ChangeCondition(
+            kind="contradicting_evidence", evidence=why, file_path=f0, line=n0 or None, rule_ids=rids,
+            if_resolved=sentence(f"Showing this is wrong, or fixing it at {f0.rsplit('/', 1)[-1]}:{n0},", label,
+                                 fp2, ref2),
+            label_after=label, fp_confidence_after=fp2, reference_after=ref2, changes_verdict=label is not d.label))
+    gaps = set(s.all_gaps())
+    for item in s.open_unknowns():
+        rids = sorted(r.rule_id for r in s.rules if item in r.missing_information)
+        rules = [r.model_copy(update={"missing_information": [m for m in r.missing_information if m != item]})
+                 if item in r.missing_information else r for r in s.rules]
+        paths = [p.model_copy(update={"gaps": [g for g in p.gaps if g != item]}) if item in p.gaps else p
+                 for p in s.paths]
+        label, fp2, ref2 = effect(rules=rules, paths=paths, path_gaps=[g for g in s.path_gaps if g != item])
+        out.append(ChangeCondition(
+            kind="missing_evidence", evidence=item, rule_ids=rids,
+            if_resolved=sentence("Supplying this " + ("missing code" if item in gaps else "information"), label, fp2,
+                                 ref2),
+            label_after=label, fp_confidence_after=fp2, reference_after=ref2, changes_verdict=label is not d.label))
+    if not any(c.changes_verdict for c in out):  # nothing on record flips it: add the engine's own what-if
+        f = what_would_flip(s, d, fp, ref, fp_cfg, ref_cfg)
+        out.append(ChangeCondition(
+            kind="hypothetical", evidence=f.fact[0].upper() + f.fact[1:], if_resolved=f.sentence(d.label),
+            label_after=f.label_after, fp_confidence_after=f.fp_after, reference_after=f.ref_after,
+            changes_verdict=f.label_after is not d.label))
+    return out
+
+
 def what_would_flip(s: Signals, d: Decision, fp: ScoreBreakdown, ref: ScoreBreakdown, fp_cfg, ref_cfg) -> Flip:
     from proofpath.models import GuardStatus
     from proofpath.scoring import UNCERTAIN
@@ -281,14 +397,7 @@ def what_would_flip(s: Signals, d: Decision, fp: ScoreBreakdown, ref: ScoreBreak
     if d.basis == "contradicted" or d.basis == "mixed":
         hard = s.contradictions(hard_only=True) or s.contradictions()
         f0, n0, why = hard[0]
-        rules = []
-        for r in _without(s.rules, lambda c: (c.location.file_path, c.location.start_line or 0) != (f0, n0)):
-            if len(r.contradictions) < len(next(x for x in s.rules if x.rule_id == r.rule_id).contradictions) \
-                    and r.requirements_met:  # the removed problem was what blocked this rule
-                ev = Evidence(role=EvidenceRole.CONTEXT, stance=Stance.SUPPORTS_FP, location=CodeLocation(
-                    file_path=f0, start_line=n0 or None), explanation="Hypothetical: the problem is fixed.")
-                r = r.model_copy(update={"matched": True, "strength": 1.0, "evidence": [*r.evidence, ev]})
-            rules.append(r)
+        rules = _drop_contradiction(s, f0, n0)
         return flip(f"Removing the problem at {f0.rsplit('/', 1)[-1]}:{n0} ({why[0].lower()}{why[1:].rstrip('.')})",
                     rules=rules)
     gap = named_gap(s)

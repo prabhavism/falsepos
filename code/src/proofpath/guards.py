@@ -19,21 +19,15 @@ from typing import Optional
 
 from proofpath.authorization import ResourceScope, policy_scope, statement_reaches_step
 from proofpath.callgraph import CodeIndex, EntryPoint, mkey
+from proofpath.engine_config import ENGINE
 from proofpath.javaindex import MethodDecl, TypeDecl
 from proofpath.models import CodeLocation, GuardKind, GuardResult, GuardStatus
 
 K = GuardKind
-AUTHZ_CWES = {"862", "285", "863", "639", "284"}
-RELEVANT: dict[str, set[GuardKind]] = {
-    **{c: {K.AUTHORIZATION, K.CONFIGURATION} for c in AUTHZ_CWES},
-    "306": {K.AUTHENTICATION, K.AUTHORIZATION, K.CONFIGURATION},
-    "89": {K.ALLOWLIST, K.PARAMETERIZATION},  # a validator (length, emptiness) does not neutralise SQL
-    **{c: {K.CANONICALIZER, K.ALLOWLIST} for c in ("22", "23", "73")},
-    **{c: {K.SANITIZER} for c in ("79", "80")},  # encoding is per field: FP-SAN-004 decides
-    "601": {K.ALLOWLIST}, "918": {K.ALLOWLIST}, "434": {K.VALIDATOR},
-    **{c: {K.MASKER} for c in ("532", "312")},
-}
-DEFAULT_RELEVANT = {K.AUTHORIZATION, K.CONFIGURATION}
+# Which guard kinds protect against which weakness: code/src/data/engine_config.yaml.
+AUTHZ_CWES = set(ENGINE.authorization_cwes)
+RELEVANT: dict[str, set[GuardKind]] = {c: set(kinds) for c, kinds in ENGINE.relevant_guards.items()}
+DEFAULT_RELEVANT = set(ENGINE.default_relevant_guards)
 
 _DENY_THROW = re.compile(r"\bthrow\s+new\s+(\w*(?:AccessDenied|Forbidden|Unauthori[sz]ed|Authentication|"
                          r"Authorization|Security|Permission|NotAllowed)\w*)\s*\(")

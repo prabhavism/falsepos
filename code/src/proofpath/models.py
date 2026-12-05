@@ -510,6 +510,43 @@ class ScoreBreakdown(_Model):
         return cls(name=name, base=base, factors=factors, penalties=penalties, total=round(min(100.0, max(0.0, raw)), 2))
 
 
+class ChangeCondition(_Model):
+    """One piece of evidence that would change this verdict (output record field `change_conditions`).
+
+    Derived from the verdict's missing information and the evidence that contradicts the false-positive
+    idea. When none of those would change the verdict, one `hypothetical` item gives the engine's own
+    what-if (the same fact as `what_would_change`). `label_after` and the two scores are what the same scoring gives with this one item settled
+    (missing evidence supplied, or the contradiction shown wrong or fixed); None when the engine cannot
+    tell (no rule for the weakness, or the analysis failed)."""
+
+    kind: str  # missing_evidence | contradicting_evidence | hypothetical | missing_rule | analysis_error
+    evidence: str  # the missing item, or why the evidence contradicts a false positive
+    file_path: Optional[str] = None
+    line: Optional[int] = None
+    rule_ids: list[str] = Field(default_factory=list)  # rules that reported it
+    if_resolved: str  # one plain sentence: what settling it means and what it would do
+    label_after: Optional[VerdictLabel] = None
+    fp_confidence_after: Optional[float] = None
+    reference_after: Optional[float] = None
+    changes_verdict: Optional[bool] = None
+
+
+class LookAlike(_Model):
+    """A past case that resembles this finding, and the one detail that decides between them
+    (output record field `look_alikes`). Past cases are look-alikes by design: several resemble a current
+    finding but ended differently, so the deciding detail is named rather than the outcome copied."""
+
+    case_id: str  # e.g. HIST-006
+    past_disposition: VerdictLabel  # how the past case was decided
+    relation: str  # differs | same_deciding_detail
+    resembles: str  # why it looks alike: same weakness and the past case's summary
+    past_pattern: str  # the past case's relevant pattern, as given in the package
+    deciding_detail: str  # the detail that decided the past case (team reading, history_map.yaml)
+    differing_detail: Optional[str] = None  # when relation is differs: the one detail that is not the same here
+    here: str  # what this finding shows for that detail
+    rule_id: str  # the catalogue rule that checks the detail
+
+
 class Verdict(_Model):
     """The system's recommendation. Decision support only: it never closes anything."""
 
@@ -528,6 +565,8 @@ class Verdict(_Model):
     assumptions: list[str] = Field(default_factory=list)
     devils_advocate: str = ""
     seal: Optional[str] = None  # reproducibility hash (plan task 6.8)
+    change_conditions: list[ChangeCondition] = Field(default_factory=list)  # what would change this verdict
+    look_alikes: list[LookAlike] = Field(default_factory=list)  # resembling past cases, differing ones first
 
     @field_validator("why", "what_would_change")
     @classmethod
@@ -581,8 +620,8 @@ class Review(_Model):
                 raise ValueError(f"{self.action.value} needs the outcome the reviewer chose (final_label)")
             if self.final_label == self.recommended_label:
                 raise ValueError(f"{self.action.value} must choose a different outcome than recommended")
-            if not self.notes.strip():
-                raise ValueError("overriding the recommendation needs a note explaining why")
+            if len(self.notes.strip()) < 10:
+                raise ValueError(f"{self.action.value} needs a meaningful note of at least 10 characters")
         elif self.action == ReviewAction.NEEDS_REVIEW:
             if self.final_label is not None:
                 raise ValueError("NEEDS_REVIEW does not set a final outcome")

@@ -25,3 +25,7 @@ official_data/
 .idea/
 .vscode/
 node_modules/
+
+# Uploaded source code and batch cache
+code/.uploads/
+code/.cache/

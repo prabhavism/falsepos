@@ -116,8 +116,9 @@ class FileIndex:
     package: str
     imports: list[str]
     types: list[TypeDecl]
-    parser: str  # "javalang" or "fallback"
+    parser: str  # "javalang" or "fallback" (Java), "python-ast" (Python)
     text: str
+    language: str = "java"  # set by the language adapter that produced it (proofpath/languages)
 
     def import_for(self, simple: str) -> Optional[str]:
         return next((i for i in self.imports if i.rsplit(".", 1)[-1] == simple), None)

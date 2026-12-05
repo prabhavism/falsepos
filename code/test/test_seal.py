@@ -34,5 +34,5 @@ def test_parts_are_listed_for_display():
     inv, ws = investigate(FILES, "Repo.java", 3, 5)
     parts = seal_parts(inv, ws.catalogue, load_fp_config(), load_ref_config())
     assert set(parts) == {"engine", "finding", "snapshot", "inventory_record", "rule_catalogue", "fp_config",
-                          "ref_config", "history_map"}
+                          "ref_config", "history_map", "engine_config"}
     assert seal(parts) == seal(dict(reversed(list(parts.items()))))

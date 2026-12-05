@@ -10,21 +10,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
+from proofpath.engine_config import ENGINE
 from proofpath.history import HistoryMatch
 from proofpath.models import (Evidence, GuardStatus, PathStatus, PathTrace, RuleFamily, RuleResult, ScoreBreakdown, ScoreFactor,
                               Verification, VerdictLabel)
 from proofpath.schemas import FpConfig, RefConfig
 
-# Weaknesses decided by rule evidence (config, manifest, literal, logged object), not by route guards.
-PATHLESS_CWES = {"798", "259", "321", "1395", "1104", "937", "209", "215", "489", "200", "532", "312", "434"}
-# Disqualifiers that mark missing knowledge rather than evidence that the finding is real.
-UNCERTAIN = {"profile_unknown", "property_unset", "managed_elsewhere", "transitive_possible", "unresolved_callers",
-             "unknown_sanitizer", "guard_implementation_missing", "conditional_rule", "public_library_api",
-             "concatenation_in_sql"}
-# A contradiction that another rule's clean match explains (e.g. concatenating an allowlisted column).
-EXPLAINED_BY = {"concatenation_in_sql": "FP-SAN-001"}
-GUARD_STRENGTH = {GuardStatus.PRESENT: 1.0, GuardStatus.INSUFFICIENT: 0.3, GuardStatus.UNKNOWN: 0.2}
-MAX_SUPPORT = 35.0  # highest rule support weight in the catalogue
+# Settings from code/src/data/engine_config.yaml (see the comments there).
+PATHLESS_CWES = set(ENGINE.pathless_cwes)
+UNCERTAIN = set(ENGINE.uncertain_disqualifiers)
+EXPLAINED_BY = dict(ENGINE.explained_by)
+GUARD_STRENGTH = dict(ENGINE.guard_strength)
+MAX_SUPPORT = ENGINE.max_rule_support
 
 
 @dataclass

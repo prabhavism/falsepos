@@ -61,9 +61,9 @@ class Snapshot:
 
 
 class DirectorySnapshot(Snapshot):
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, name: Optional[str] = None):
         self.root = root.resolve()
-        self.snapshot_id = self.root.name
+        self.snapshot_id = name or self.root.name
         self._cache: dict[str, Optional[str]] = {}
         manifest = self.root / "snapshot.json"
         if manifest.is_file():
@@ -106,11 +106,20 @@ class ZipFolderSnapshot(Snapshot):
 
 
 class RepoRegistry:
-    def __init__(self, samples_root: Path = REPOS_DIR, zip_path: Optional[Path] = None, load_official: bool = True):
-        self.samples_root = samples_root.resolve()
+    def __init__(self, samples_root: Optional[Path] = REPOS_DIR, zip_path: Optional[Path] = None,
+                 load_official: bool = True, upload_root: Optional[Path] = None):
+        """samples_root=None starts without the shipped samples (a dataset given on the command line)."""
+        self.samples_root = samples_root.resolve() if samples_root else None
+        self.upload_root = upload_root.resolve() if upload_root else None
         self._snapshots: dict[str, Snapshot] = {}
-        for d in sorted(p for p in self.samples_root.iterdir() if p.is_dir()):
+        self.uploaded: set[str] = set()  # snapshot ids that came from uploads (may be replaced)
+        for d in sorted(p for p in self.samples_root.iterdir() if p.is_dir()) if self.samples_root else []:
             self._snapshots[d.name] = DirectorySnapshot(d)
+        if self.upload_root and self.upload_root.is_dir():  # code uploaded earlier (kept across restarts)
+            for d in sorted(p for p in self.upload_root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+                if d.name not in self._snapshots:
+                    self._snapshots[d.name] = DirectorySnapshot(d)
+                    self.uploaded.add(d.name)
         zip_path = zip_path or (official_zip() if load_official else None)
         if zip_path:
             with zipfile.ZipFile(zip_path) as z:
@@ -127,11 +136,25 @@ class RepoRegistry:
         if _URL.search(path.strip()):
             raise UnsafePathError(f"remote repositories are never contacted: {path!r}")
         root = Path(path).resolve()
-        if not root.is_relative_to(self.samples_root) or root == self.samples_root:
+        allowed = [r for r in (self.samples_root, self.upload_root) if r]
+        if not any(root.is_relative_to(r) and root != r for r in allowed):
             raise UnsafePathError(f"{path!r} is outside the supplied samples folder")
         if not root.is_dir():
             raise FileNotFoundError(f"no snapshot folder at {path!r}")
         snap = DirectorySnapshot(root)
+        self._snapshots[snap.snapshot_id] = snap
+        if self.upload_root and root.is_relative_to(self.upload_root):
+            self.uploaded.add(snap.snapshot_id)
+        return snap
+
+    def add_local(self, path: Path, name: Optional[str] = None) -> Snapshot:
+        """Add a code folder given on the command line (a trusted local path, read only). Names must be unique."""
+        root = Path(path).resolve()
+        if not root.is_dir():
+            raise FileNotFoundError(f"no code folder at {str(path)!r}")
+        snap = DirectorySnapshot(root, name)
+        if snap.snapshot_id in self._snapshots:
+            raise ValueError(f"two code folders are both named {snap.snapshot_id!r}; name one with NAME=PATH")
         self._snapshots[snap.snapshot_id] = snap
         return snap
 

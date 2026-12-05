@@ -110,3 +110,52 @@ def compare_history(cwe: Optional[str], rule_results: list[RuleResult]) -> list[
                                     f"{c.case_id} was decided because {c.detail}; that is not the case here."))
     order = {"SUPPORTS": 0, "CONTRASTS": 1, "NOT_APPLICABLE": 2}
     return sorted(out, key=lambda h: (order[h.relation], h.case_id))
+
+
+def _plain(rule_ref: str) -> str:
+    return rule_ref.replace("_", " ")
+
+
+def _here(c: PastCase, results: dict[str, RuleResult], same: bool) -> str:
+    r = results[c.rule]
+    if same:
+        found = [d for d in c.when if d in r.disqualifiers_found]
+        what = ", ".join(_plain(d) for d in found) if found else f"{c.rule} matched"
+        return f"Here too {c.detail} ({what})."
+    u = results.get(c.unless) if c.unless else None
+    if u is not None and u.matched and not u.contradictions:
+        why = next((e.explanation for e in u.evidence if e.explanation), u.summary or u.title)
+        return f"{c.unless} shows otherwise: {why.rstrip('.')}."
+    if c.when == ("matched",):
+        if r.contradictions:
+            return r.contradictions[0].explanation
+        if r.missing_information:
+            return f"Not shown here: {r.missing_information[0].rstrip('.')}."
+        return f"{c.rule} did not find all of its evidence here."
+    return f"{c.rule} found none of: {', '.join(_plain(d) for d in c.when)}."
+
+
+def look_alikes(cwe: Optional[str], rule_results: list[RuleResult]) -> list:
+    """Step 5: past cases of the same weakness whose deciding detail the engine could check here.
+
+    Built from the same reading as compare_history (it does not score). Differing ones come first,
+    because those are the look-alikes that ended differently."""
+    from proofpath.models import LookAlike
+
+    results = {r.rule_id: r for r in rule_results}
+    out = []
+    for c in load_history():
+        if c.cwe != str(cwe or "") or not c.rule:
+            continue
+        present = _present(c, results)
+        if present is None:
+            continue
+        out.append(LookAlike(
+            case_id=c.case_id, past_disposition=c.disposition,
+            relation="same_deciding_detail" if present else "differs",
+            resembles=f"Same weakness (CWE-{c.cwe}). Past case: {c.summary.rstrip('.')}.",
+            past_pattern=c.pattern, deciding_detail=c.detail,
+            differing_detail=None if present else
+            f"In {c.case_id} {c.detail} ({c.disposition.plain_label.lower()}); that is not so here.",
+            here=_here(c, results, present), rule_id=c.rule))
+    return sorted(out, key=lambda x: (x.relation != "differs", x.case_id))

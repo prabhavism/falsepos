@@ -5,10 +5,15 @@ from __future__ import annotations
 import csv
 import importlib.util
 import json
+import os
+import tempfile
 import zipfile
 from pathlib import Path
 
 import pytest
+
+# Uploaded code goes to a throw-away folder in tests, never to code/.uploads.
+os.environ["PROOFPATH_UPLOAD_DIR"] = tempfile.mkdtemp(prefix="proofpath-uploads-")
 
 from proofpath.datapaths import DATA_DIR, OFFICIAL_MISSING, official_zip
 

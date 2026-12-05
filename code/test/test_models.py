@@ -274,6 +274,10 @@ def test_override_needs_a_different_label_and_a_note():
         _review(action=ReviewAction.EDIT, final_label=VerdictLabel.LIKELY_VALID)  # no note
     with pytest.raises(ValidationError):
         _review(action=ReviewAction.REJECT, final_label=VerdictLabel.LIKELY_FALSE_POSITIVE, notes="same")
+    with pytest.raises(ValidationError, match="meaningful note of at least 10 characters"):
+        _review(action=ReviewAction.REJECT, final_label=VerdictLabel.LIKELY_VALID, notes="too short")
+    with pytest.raises(ValidationError, match="meaningful note of at least 10 characters"):
+        _review(action=ReviewAction.EDIT, final_label=VerdictLabel.LIKELY_VALID, notes="     short     ")
     r = _review(action=ReviewAction.EDIT, final_label=VerdictLabel.LIKELY_VALID, notes="export route is unguarded")
     assert r.final_label is VerdictLabel.LIKELY_VALID
     assert r.action.official_button == "Override Recommendation"
